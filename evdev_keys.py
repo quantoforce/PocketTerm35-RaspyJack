@@ -3,10 +3,26 @@ evdev_keys – keyboard reader for TCA8418 (CardputerZero) and USB Pico (PT35).
 Auto-detects keyboard device and selects the appropriate keymap.
 """
 import os
+import select
 import threading
 import time
+from contextlib import closing
+from pathlib import Path
 
 import evdev
+
+def _keyboard_path():
+    override = os.environ.get('RJ_KEYBOARD_DEVICE')
+    if override:
+        return override
+    for name in Path('/sys/class/input').glob('event*/device/name'):
+        try:
+            low = name.read_text().lower()
+            if 'tca8418' in low or 'pico' in low:
+                return '/dev/input/' + name.parents[1].name
+        except OSError:
+            continue
+    return '/dev/input/event3'
 
 # --- Keymaps ---------------------------------------------------------------
 _KEYMAP_TCA8418 = {
@@ -69,42 +85,91 @@ for _code, _name in _KEYMAP.items():
 
 # --- State ----------------------------------------------------------------
 _key_state = {}
+_ignore_until_release = set()
+_sync_lost = False
 _lock = threading.Lock()
 _device = None
 _thread = None
 _PAUSE_FLAG = "/dev/shm/rj_evdev_pause"
 
 # --- Reader ---------------------------------------------------------------
-def _reader_loop():
-    global _device
-    while True:
+def _snapshot(device, suppress_held=False):
+    """Called under _lock. EVIOCGKEY reports the current kernel state."""
+    held = set(device.active_keys())
+    _ignore_until_release.intersection_update(held)
+    if suppress_held:
+        _ignore_until_release.update(held)
+    _key_state.clear()
+    _key_state.update(dict.fromkeys(held - _ignore_until_release, True))
+
+
+def reclaim_after_payload():
+    """Discard payload-era events and keep its exit key out of the menu."""
+    global _sync_lost
+    with _lock:
+        _key_state.clear()
+        _ignore_until_release.clear()
+        _sync_lost = False
+        if _device is None:
+            return
         try:
-            if os.path.exists(_PAUSE_FLAG):
-                if _device:
-                    try:
-                        _device.close()
-                    except Exception:
-                        pass
-                    _device = None
-                time.sleep(0.2)
-                continue
-            if _device is None:
-                _device = evdev.InputDevice(EVDEV_DEVICE)
-            for event in _device.read_loop():
-                if os.path.exists(_PAUSE_FLAG):
-                    try:
-                        _device.close()
-                    except Exception:
-                        pass
-                    _device = None
-                    break
-                if event.type != evdev.ecodes.EV_KEY:
-                    continue
-                with _lock:
-                    _key_state[event.code] = event.value > 0
-        except Exception:
-            _device = None
-            time.sleep(0.5)
+            # read_one is nonblocking. The reader uses this same lock to read
+            # and publish each batch, so a buffered key cannot race the snapshot.
+            while _device.read_one() is not None:
+                pass
+            _snapshot(_device, suppress_held=True)
+        except OSError:
+            # Disconnection is handled by the reader, which redetects the event node.
+            pass
+
+
+def _read_events(device):
+    global _sync_lost
+    for event in device.read():
+        if event.type == evdev.ecodes.EV_SYN:
+            if event.code == evdev.ecodes.SYN_DROPPED:
+                _sync_lost = True
+            elif _sync_lost and event.code == evdev.ecodes.SYN_REPORT:
+                _snapshot(device)
+                _sync_lost = False
+        elif event.type == evdev.ecodes.EV_KEY and not _sync_lost:
+            if event.value == 0:
+                _ignore_until_release.discard(event.code)
+                _key_state.pop(event.code, None)
+            elif event.code not in _ignore_until_release:
+                _key_state[event.code] = True
+
+
+def _reader_loop():
+    global _device, _sync_lost, EVDEV_DEVICE
+    while True:
+        if os.path.exists(_PAUSE_FLAG):
+            time.sleep(0.2)
+            continue
+        try:
+            path = _keyboard_path()
+            with closing(evdev.InputDevice(path)) as device:
+                try:
+                    with _lock:
+                        _snapshot(device, suppress_held=True)
+                        _device, EVDEV_DEVICE = device, path
+                    while not os.path.exists(_PAUSE_FLAG):
+                        if select.select([device], [], [], 0.2)[0]:
+                            with _lock:
+                                try:
+                                    _read_events(device)
+                                except BlockingIOError:
+                                    pass  # reclaim_after_payload drained this batch
+                finally:
+                    # Other threads must stop using the fd before closing it.
+                    with _lock:
+                        _device = None
+                        _sync_lost = False
+                        _key_state.clear()
+                        _ignore_until_release.clear()
+        except OSError:
+            pass
+        time.sleep(0.2)
 
 def start():
     global _thread
@@ -148,5 +213,8 @@ def resume():
     except OSError:
         pass
 
-if not os.path.exists(_PAUSE_FLAG):
-    start()
+# Always start the reader thread. The loop itself honours _PAUSE_FLAG
+# (it closes the device while the flag exists and reopens it once the flag is
+# removed), so a stale flag left behind by a payload that was crashed or
+# SIGKILL'd can no longer stop the keyboard from ever starting.
+start()

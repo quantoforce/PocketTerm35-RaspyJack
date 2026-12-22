@@ -31,6 +31,10 @@ except ImportError:
 
 try:
     import gpiod
+    # These drivers use the libgpiod v2 API (LineSettings / request_lines).
+    # Raspberry Pi OS Bookworm ships python3-libgpiod 1.x: treat it as absent.
+    if not hasattr(gpiod, "LineSettings"):
+        raise ImportError("libgpiod v2 API required")
     GPIOD_OK = True
 except ImportError:
     gpiod = None
@@ -184,15 +188,29 @@ _PA_TABLE_BY_BAND = {
     915: [0xC0],
 }
 
-# RF switch GPIO14 values per band (from M5Stack binary)
-# GPIO14 = RF_SW0 controls antenna path
-# SW0=0→315MHz, SW0=1→433/868/915MHz (both RX and TX)
-_RF_SW_BY_BAND = {
+# Antenna-path RF switch control. The Cap CC1101 has TWO SP3T switch lines:
+#   RF_SW0 -> host GPIO14
+#   RF_SW1 -> the CC1101's GDO2 pin (set via the IOCFG2 register, NOT a host GPIO)
+# Datasheet truth table (RF_SW0, RF_SW1) -> band:
+#   (0,1)=315MHz  (1,0)=433MHz  (1,1)=868/915MHz
+# Driving GDO2 as a static level: IOCFG2=0x6F -> constant 1 (RF_SW1=1),
+#                                 IOCFG2=0x2F -> constant 0 (RF_SW1=0).
+# Without RF_SW1 control the antenna only reaches the 433 path, so 315 and
+# 868/915 RX/TX are dead (verified on CardputerZero).
+_RF_SW_BY_BAND = {       # RF_SW0 (GPIO14)
     315: 0,
     433: 1,
     868: 1,
     915: 1,
 }
+_RF_SW1_BY_BAND = {      # RF_SW1 (CC1101 GDO2 via IOCFG2)
+    315: 1,
+    433: 0,
+    868: 1,
+    915: 1,
+}
+_IOCFG2_SW1_HIGH = 0x6F  # GDO2 constant 1 -> RF_SW1 = 1
+_IOCFG2_SW1_LOW = 0x2F   # GDO2 constant 0 -> RF_SW1 = 0
 
 
 class CC1101:
@@ -215,10 +233,21 @@ class CC1101:
         self._profile = "2fsk_mid"
         self._opened = False
         self._lock = threading.Lock()
+        # USB bridge (ESP32-S3) transport; None when running on the SPI HAT.
+        self._transport = None
+        self.is_usb = False
 
     def open(self):
         if self._opened:
             return True
+        # Transport selection: RJ_CC1101_TRANSPORT = auto (default) | usb | spi
+        mode = os.environ.get("RJ_CC1101_TRANSPORT", "auto").lower()
+        if mode in ("auto", "usb"):
+            if self._try_open_usb():
+                return True
+            if mode == "usb":
+                return False
+        # --- SPI HAT path (CardputerZero Cap HAT) ---
         if not SPIDEV_OK or not GPIOD_OK:
             return False
         try:
@@ -242,8 +271,64 @@ class CC1101:
             self.close()
             return False
 
+    def _try_open_usb(self):
+        """Probe for the ESP32-S3 USB bridge; wire it up as self._spi if found."""
+        try:
+            from payloads import _cc1101_usb as usbmod
+        except Exception:
+            try:
+                import _cc1101_usb as usbmod  # when payloads/ is on sys.path
+            except Exception:
+                return False
+        try:
+            link = usbmod.detect()
+        except Exception:
+            link = None
+        if link is None:
+            return False
+        self._transport = link
+        self._spi = link            # duck-typed: provides xfer2()
+        self.is_usb = True
+        try:
+            link.power(1)
+            time.sleep(0.05)
+        except Exception:
+            pass
+        try:
+            self._reset()
+            time.sleep(0.05)
+            ver = self._read_status(REG_VERSION)
+            if ver in (0x00, 0xFF):
+                self.close()
+                return False
+            self._apply_config()
+            self.set_frequency(self._freq_mhz)
+            self._opened = True
+            return True
+        except Exception:
+            self.close()
+            return False
+
     def close(self):
         self._opened = False
+        if self.is_usb:
+            if self._transport:
+                try:
+                    self._strobe(SIDLE)
+                except Exception:
+                    pass
+                try:
+                    self._transport.power(0)
+                except Exception:
+                    pass
+                try:
+                    self._transport.close()
+                except Exception:
+                    pass
+            self._transport = None
+            self._spi = None
+            self.is_usb = False
+            return
         if self._spi:
             try:
                 self._strobe(SIDLE)
@@ -257,8 +342,11 @@ class CC1101:
         self._power_off()
 
     def _power_on(self):
+        ext5v = "/sys/class/leds/ext_5v_out/brightness"
+        if not os.path.exists(ext5v):
+            return
         try:
-            with open("/sys/class/leds/ext_5v_out/brightness", "w") as f:
+            with open(ext5v, "w") as f:
                 f.write("1")
         except Exception:
             pass
@@ -288,9 +376,26 @@ class CC1101:
         for b in (315, 433, 868, 915):
             if abs(band - b) < 50:
                 val = _RF_SW_BY_BAND[b]
+                sw1 = _RF_SW1_BY_BAND[b]
                 break
         else:
             val = 0
+            sw1 = 0
+        # RF_SW1 is wired to the CC1101 GDO2 pin -> set it via IOCFG2 so the
+        # antenna reaches the correct band filter. Done via _write_reg so it
+        # applies to both the native-SPI and USB-bridge transports. Without this
+        # only the 433 path is selectable and 315 / 868 / 915 are isolated.
+        try:
+            self._write_reg(REG_IOCFG2,
+                            _IOCFG2_SW1_HIGH if sw1 else _IOCFG2_SW1_LOW)
+        except Exception:
+            pass
+        if self.is_usb:
+            try:
+                self._transport.rf_switch(val)
+            except Exception:
+                pass
+            return
         if self._gpio_req:
             try:
                 lv = gpiod.line.Value.ACTIVE if val else gpiod.line.Value.INACTIVE
@@ -470,6 +575,73 @@ class CC1101:
         self._strobe(SFRX)
         self._strobe(SRX)
 
+    def capture_raw(self, duration_s=1.0, rssi_gate=True, rssi_threshold=-50.0,
+                    silence_s=0.5):
+        """Capture raw OOK edges as a signed-µs pulse list (+ = high/carrier,
+        - = low). Works transparently over the USB bridge (device-side RMT/ISR
+        timing) and the SPI HAT (gpiod edge timestamps). Call set_raw_rx()
+        first to put the CC1101 into async-serial mode.
+        """
+        # RSSI gating: only capture once a signal is above threshold.
+        if rssi_gate:
+            deadline = time.time() + duration_s
+            while time.time() < deadline:
+                try:
+                    if self.get_rssi() > rssi_threshold:
+                        break
+                except Exception:
+                    break
+                time.sleep(0.005)
+            else:
+                return []
+
+        if self.is_usb:
+            try:
+                return self._transport.rx_raw(
+                    duration_s=duration_s, idle_us=int(silence_s * 1_000_000))
+            except Exception:
+                return []
+
+        # --- SPI HAT path: timestamp GDO0 edges via gpiod ---
+        if not GPIOD_OK:
+            return []
+        pulses = []
+        try:
+            chip = gpiod.Chip(self._gpio_chip_path)
+            cfg = gpiod.LineSettings(
+                direction=gpiod.line.Direction.INPUT,
+                edge_detection=gpiod.line.Edge.BOTH,
+            )
+            req = chip.request_lines(
+                config={self._gdo0_line: cfg}, consumer="cc1101-raw")
+        except Exception:
+            return pulses
+        last_time = time.monotonic_ns()
+        last_level = False
+        last_edge = time.time()
+        deadline = time.time() + duration_s
+        try:
+            while time.time() < deadline:
+                if req.wait_edge_events(timeout=0.05):
+                    for ev in req.read_edge_events():
+                        now_ns = ev.timestamp_ns
+                        dur_us = (now_ns - last_time) / 1000
+                        if 50 < dur_us < 200000:
+                            pulses.append(int(dur_us) if last_level else -int(dur_us))
+                            last_edge = time.time()
+                        last_level = ev.event_type == gpiod.EdgeEvent.Type.RISING_EDGE
+                        last_time = now_ns
+                if time.time() - last_edge > silence_s:
+                    break
+        except Exception:
+            pass
+        finally:
+            try:
+                req.release()
+            except Exception:
+                pass
+        return pulses
+
     def send_raw_pulses(self, pulses, repeat=1, te_us=None):
         """Send raw OOK pulses via CC1101.
 
@@ -486,6 +658,14 @@ class CC1101:
             pulses.append(-10000)
         elif abs(pulses[-1]) < 5000:
             pulses[-1] = -10000
+
+        # USB bridge: timing is done on the ESP32 (RMT). Repeat is handled
+        # device-side, so send a single frame + repeat count.
+        if self.is_usb:
+            try:
+                return bool(self._transport.tx_raw(pulses, repeat=max(1, int(repeat))))
+            except Exception:
+                return False
 
         if repeat > 1:
             frame = list(pulses)
@@ -706,8 +886,13 @@ class CC1101:
             return False
         if not os.path.exists("/dev/spidev0.1"):
             return False
+        ext5v = "/sys/class/leds/ext_5v_out/brightness"
+        if not os.path.exists(ext5v):
+            return False
+        req = None
+        spi = None
         try:
-            with open("/sys/class/leds/ext_5v_out/brightness", "w") as f:
+            with open(ext5v, "w") as f:
                 f.write("1")
             time.sleep(0.1)
             if GPIOD_OK:
@@ -725,10 +910,18 @@ class CC1101:
             spi.xfer2([SRES])
             time.sleep(0.01)
             r = spi.xfer2([REG_VERSION | 0xC0, 0x00])
-            spi.close()
-            if GPIOD_OK:
-                req.release()
             return r[1] not in (0x00, 0xFF)
         except Exception:
             return False
+        finally:
+            if spi is not None:
+                try:
+                    spi.close()
+                except Exception:
+                    pass
+            if req is not None:
+                try:
+                    req.release()
+                except Exception:
+                    pass
     detect_hat = staticmethod(detect_hat)
