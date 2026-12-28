@@ -18,7 +18,7 @@ def _keyboard_path():
     for name in Path('/sys/class/input').glob('event*/device/name'):
         try:
             low = name.read_text().lower()
-            if 'tca8418' in low or 'pico' in low:
+            if 'mouse' not in low and ('tca8418' in low or 'pico' in low):
                 return '/dev/input/' + name.parents[1].name
         except OSError:
             continue
