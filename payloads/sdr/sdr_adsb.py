@@ -820,19 +820,19 @@ def main():
                 C = [int(cw*0.01), int(cw*0.18), int(cw*0.34), int(cw*0.48), int(cw*0.60), int(cw*0.72), int(cw*0.85)]
 
                 # Column headers
-                y = 16
-                draw.rectangle([(0, y), (real_w, y + 10)], fill="#0a1525")
+                y = 16 * s
+                draw.rectangle([(0, y), (real_w, y + 10 * s)], fill="#0a1525")
                 for label, cx in zip(["CALL","ICAO","ALT","SPD","HDG","SQK","POS"], C):
-                    draw.text((cx, y + 1), label, font=font_sm, fill="#4a6080")
+                    draw.text((cx, y + s), label, font=font_sm, fill="#4a6080")
 
-                y = 28
+                y = 28 * s
                 if not active:
                     draw.text((real_w // 2, real_h // 2), "Press OK to track", font=font_sm, fill="#666666", anchor="mm")
                 else:
-                    row_h = 12
-                    visible = max(1, (real_h - 42) // row_h)
+                    row_h = 12 * s
+                    visible = max(1, (real_h - 42 * s) // row_h)
                     for i in range(scroll, min(len(active), scroll + visible)):
-                        if y + row_h > real_h - 14:
+                        if y + row_h > real_h - 14 * s:
                             break
                         ac = active[i]
                         cs = ac["callsign"] or "-"
@@ -879,18 +879,18 @@ def main():
 
                     # Callsign big
                     draw.text((real_w // 2, y + 2*s), cs, font=font, fill="#00FF88", anchor="mm")
-                    y += 20
+                    y += 20 * s
 
                     # ICAO + Registration
                     draw.text((4*s, y), f"ICAO: {ac['icao']}", font=font_sm, fill="#4488AA")
                     reg = ac.get("registration", "")
                     if reg:
                         draw.text((real_w - 60*s, y), reg, font=font_sm, fill="#00CCFF")
-                    y += 16
+                    y += 16 * s
 
                     # Separator
                     draw.line([(4*s, y), (real_w - 4*s, y)], fill="#1a2844")
-                    y += 6
+                    y += 6 * s
 
                     # Data rows (enriched with DB + airline + route info)
                     rows = []
@@ -919,11 +919,11 @@ def main():
                     rows.append(("Messages", f"{ac['messages']}", "#888888"))
 
                     for label, value, col in rows:
-                        if y + 14 > real_h - 14:
+                        if y + 14 * s > real_h - 14 * s:
                             break
-                        draw.text((10, y), f"{label}:", font=font_sm, fill="#4a6080")
+                        draw.text((10 * s, y), f"{label}:", font=font_sm, fill="#4a6080")
                         draw.text((real_w // 3, y), value, font=font_sm, fill=col)
-                        y += 14
+                        y += 14 * s
 
                 # Footer
                 draw.rectangle([(0, real_h - 12*s), (real_w, real_h)], fill="#111111")
@@ -956,9 +956,9 @@ def main():
                         hdg = ac.get("heading", 0)
                         _draw_plane(draw, px, py, hdg, size=7, color="#00FF88")
                         cs = ac["callsign"] or ac["icao"][:4]
-                        draw.text((px + 10, py - 4), cs[:6], font=font_sm, fill="#00CCFF")
+                        draw.text((px + S(10), py - S(4)), cs[:6], font=font_sm, fill="#00CCFF")
                         if ac["alt"] > 0:
-                            draw.text((px + 10, py + 6), f"{ac['alt']}ft", font=font_sm, fill="#888888")
+                            draw.text((px + S(10), py + S(6)), f"{ac['alt']}ft", font=font_sm, fill="#888888")
 
                 # Crosshair center
                 cx, cy = real_w // 2, real_h // 2

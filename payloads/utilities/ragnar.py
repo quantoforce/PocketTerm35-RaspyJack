@@ -21,7 +21,7 @@ import RPi.GPIO as GPIO
 import LCD_1in44
 from PIL import Image, ImageDraw
 
-from payloads._display_helper import ScaledDraw, scaled_font
+from payloads._display_helper import S, SX, SY, ScaledDraw, scaled_font
 from payloads._input_helper import get_button
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -104,7 +104,8 @@ def _load_logo() -> Image.Image | None:
     for path in candidates:
         try:
             img = Image.open(path).convert("RGBA")
-            return img.resize((28, 28))
+            size = S(28)
+            return img.resize((size, size))
         except Exception:
             continue
     return None
@@ -632,7 +633,7 @@ def _draw_logo(image: Image.Image, x: int, y: int) -> None:
     if RAGNAR_LOGO is None:
         return
     try:
-        image.paste(RAGNAR_LOGO, (x, y), RAGNAR_LOGO)
+        image.paste(RAGNAR_LOGO, (SX(x), SY(y)), RAGNAR_LOGO)
     except Exception:
         pass
 
@@ -872,8 +873,8 @@ def _draw_wifi(image: Image.Image, draw: ScaledDraw, wifi_status: dict, wifi_net
 
 def _draw_address(image: Image.Image, draw: ScaledDraw, state: dict, anim_tick: int) -> None:
     _draw_chrome(draw, "Address", 6)
-    _draw_logo(image, 92, 84)
-    _draw_spinner(draw, anim_tick, 113, 88)
+    _draw_logo(image, 92, 22)
+    _draw_spinner(draw, anim_tick, 113, 49)
     y = 24
     for line in _split_url(state["host_url"]):
         draw.text((6, y), line, font=SMALL_FONT, fill="white")
@@ -970,8 +971,8 @@ def _draw_screen(page: str, state: dict, control_idx: int, notice: str | None = 
 
 def _draw_message_screen(title: str, lines: list[str], footer: str | None = None) -> None:
     image = Image.new("RGB", (WIDTH, HEIGHT), "black")
-    draw = ImageDraw.Draw(image)
-    draw.rectangle((2, 2, WIDTH - 3, HEIGHT - 3), outline="#05ff00", width=1)
+    draw = ScaledDraw(image)
+    draw.rectangle((2, 2, 125, 125), outline="#05ff00", width=1)
     try:
         draw.text((6, 5), title, font=FONT, fill="#00ff88")
     except Exception:
@@ -985,9 +986,9 @@ def _draw_message_screen(title: str, lines: list[str], footer: str | None = None
         y += 11
     if footer:
         try:
-            draw.text((6, HEIGHT - 14), footer[:20], font=SMALL_FONT, fill="#fcd34d")
+            draw.text((6, 114), footer[:20], font=SMALL_FONT, fill="#fcd34d")
         except Exception:
-            draw.text((6, HEIGHT - 14), footer[:20], fill="white")
+            draw.text((6, 114), footer[:20], fill="white")
     LCD.LCD_ShowImage(image, 0, 0)
 
 
