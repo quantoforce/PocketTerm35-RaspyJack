@@ -19,6 +19,8 @@ The original project is a portable Raspberry Pi offensive toolkit with an LCD-dr
 
 ## Install
 
+From a fresh Raspberry Pi OS Lite (64-bit):
+
 ```bash
 sudo apt update && sudo apt install -y git
 sudo -i
