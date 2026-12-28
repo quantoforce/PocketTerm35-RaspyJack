@@ -430,6 +430,7 @@
         " nfc_bruteforce": "",
         " nfc_cloner": "",
         " nfc_crack": "",
+        " nfc_desfire": "",
         " nfc_emv": "",
         " nfc_format": "",
         " nfc_fuzzer": "",
@@ -460,8 +461,11 @@
         " doodle_jump": "",
         " honeypot_siem": "",
         " cap_flipper_subghz": "",
+        " Scout-Cap": "",
         " cc1101_chat": "",
+        " cc1101_spectrum": "",
         " tagtinker_esl": "",
+        " torrent_client": "",
         " sdr_scanner": "",
         " sdr_aprs": "",
         " sdr_meteor": "",
@@ -476,6 +480,7 @@
         " nfc_reader": "",
         " nfc_cloner": "",
         " nfc_crack": "",
+        " nfc_desfire": "",
         " nfc_scanner": "",
         " nfc_emv": "",
         " nfc_ndef_writer": "",
@@ -488,8 +493,5 @@
         " nfc_transport": "",
         " sdr_fm": "",
         " nfc_saved": ""
-    },
-    " doodle_jump": "",
-    " cyber_swarm": "",
-    " cc1101_spectrum": ""
+    }
 }
