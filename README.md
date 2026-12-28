@@ -2,6 +2,12 @@
 
 Fork of [RaspyJack](https://github.com/7h30th3r0n3/Raspyjack) with **native support for PocketTerm35**.
 
+<p align="center">
+  <img src="docs/photos/pt35-splash.jpg" width="340" alt="PocketTerm35 running RaspyJack">
+  &nbsp;&nbsp;
+  <img src="docs/photos/pt35-menu.jpg" width="340" alt="PocketTerm35 with network tools menu">
+</p>
+
 The original project is a portable Raspberry Pi offensive toolkit with an LCD-driven interface, WebUI, and Payload IDE. For the full feature list, payloads, and general documentation, please refer to the original repository: https://github.com/7h30th3r0n3/Raspyjack
 
 ## What's new in this fork?
